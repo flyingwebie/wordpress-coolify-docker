@@ -1,0 +1,18 @@
+# Environment variables with sensitive data
+.env
+.env.local
+.env.*.local
+
+# Docker volumes
+volumes/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
