@@ -5,12 +5,12 @@
 # logo: svgs/wordpress.svg
 services:
   varnish:
-    image: varnish:7.6-alpine
+    build:
+      context: ./varnish
+      dockerfile: Dockerfile
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
-    volumes:
-      - ./varnish/default.vcl:/etc/varnish/default.vcl:ro
     tmpfs:
       - /var/lib/varnish/varnishd:exec
     environment:
@@ -30,7 +30,9 @@ services:
       start_period: 15s
 
   nginx:
-    image: nginx:1.27-alpine
+    build:
+      context: ./nginx
+      dockerfile: Dockerfile
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -45,7 +47,6 @@ services:
     volumes:
       - wordpress-files:/var/www/html:ro
       - nginx-logs:/var/log/nginx
-      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
     networks:
       - frontend
     depends_on:
@@ -163,7 +164,9 @@ services:
       start_period: 30s
 
   crowdsec:
-    image: crowdsecurity/crowdsec:latest
+    build:
+      context: ./crowdsec
+      dockerfile: Dockerfile
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -174,7 +177,6 @@ services:
       - nginx-logs:/var/log/nginx:ro
       - crowdsec-db:/var/lib/crowdsec/data
       - crowdsec-config:/etc/crowdsec
-      - ./crowdsec/acquis.yaml:/etc/crowdsec/acquis.d/nginx.yaml:ro
     networks:
       - frontend
     depends_on:
