@@ -14,7 +14,7 @@ services:
     tmpfs:
       - /var/lib/varnish/varnishd:exec
     environment:
-      - SERVICE_URL_WORDPRESS_80
+      - SERVICE_URL_VARNISH_80
       - VARNISH_SIZE=${VARNISH_SIZE:-256M}
       - VARNISH_HTTP_PORT=80
     networks:
