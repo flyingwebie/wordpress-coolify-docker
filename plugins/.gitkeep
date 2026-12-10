@@ -1,0 +1,2 @@
+# Drop private/premium WordPress plugin .zip files here (e.g. meta-box-aio.zip, etch.zip).
+# They will be automatically extracted into /usr/src/wordpress/wp-content/plugins/ during Docker build.

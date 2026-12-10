@@ -1,0 +1,5 @@
+filenames:
+  - /var/log/nginx/wordpress-access.log
+  - /var/log/nginx/wordpress-error.log
+labels:
+  type: nginx

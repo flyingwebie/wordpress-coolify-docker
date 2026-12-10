@@ -1,32 +1,84 @@
 # documentation: https://wordpress.org
-# slogan: WordPress is open source software you can use to create a beautiful website, blog, or app.
+# slogan: High-performance, security-hardened WordPress stack with Varnish, Nginx, PHP-FPM, Valkey, CrowdSec, and MariaDB.
 # category: cms
-# tags: cms, blog, content, management, mariadb, filebrowser, adminer
+# tags: cms, blog, content, management, varnish, nginx, valkey, crowdsec, mariadb, filebrowser, adminer
 # logo: svgs/wordpress.svg
 services:
-  wordpress:
-    image: wordpress:php8.3-apache
+  varnish:
+    image: varnish:7.6-alpine
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     volumes:
-      - wordpress-files:/var/www/html
-      - type: bind
-        source: ./php/uploads.ini
-        target: /usr/local/etc/php/conf.d/uploads.ini
-        content: |
-          file_uploads = On
-          memory_limit = 512M
-          upload_max_filesize = 256M
-          post_max_size = 256M
-          max_execution_time = 300
-          max_input_vars = 5000
+      - ./varnish/default.vcl:/etc/varnish/default.vcl:ro
+    tmpfs:
+      - /var/lib/varnish/varnishd:exec
     environment:
       - SERVICE_URL_WORDPRESS_80
+      - VARNISH_SIZE=${VARNISH_SIZE:-256M}
+      - VARNISH_HTTP_PORT=80
+    networks:
+      - frontend
+    depends_on:
+      nginx:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:80/varnish-health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - NGINX_CUSTOM_RULES=${NGINX_CUSTOM_RULES:-}
+    command:
+      - /bin/sh
+      - -c
+      - |
+        printf '%s\n' "$$NGINX_CUSTOM_RULES" > /etc/nginx/custom.conf
+        exec nginx -g 'daemon off;'
+    volumes:
+      - wordpress-files:/var/www/html:ro
+      - nginx-logs:/var/log/nginx
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - frontend
+    depends_on:
+      wordpress:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/nginx-health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  wordpress:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        PHP_VERSION: ${PHP_VERSION:-8.4}
+        WP_PLUGINS: ${WP_PLUGINS:-redis-cache varnish-http-purge two-factor limit-login-attempts-reloaded}
+        WP_PLUGIN_URLS: ${WP_PLUGIN_URLS:-}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - wordpress-files:/var/www/html
+    environment:
       - WORDPRESS_DB_HOST=mariadb
       - WORDPRESS_DB_USER=$SERVICE_USER_WORDPRESS
       - WORDPRESS_DB_PASSWORD=$SERVICE_PASSWORD_WORDPRESS
       - WORDPRESS_DB_NAME=${WORDPRESS_DB_NAME:-wordpress}
       - WORDPRESS_TABLE_PREFIX=${WORDPRESS_TABLE_PREFIX:-wp_}
       - WORDPRESS_DEBUG=${WORDPRESS_DEBUG:-0}
+      - VALKEY_PASSWORD=$SERVICE_PASSWORD_VALKEY
       - |
         WORDPRESS_CONFIG_EXTRA=
         if (isset($$_SERVER['HTTP_X_FORWARDED_PROTO']) && $$_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https') { $$_SERVER['HTTPS'] = 'on'; }
@@ -34,23 +86,65 @@ services:
         define('DISALLOW_FILE_EDIT', true);
         define('WP_POST_REVISIONS', 10);
         define('WP_MEMORY_LIMIT', '256M');
+        define('WP_CACHE', true);
+        define('WP_REDIS_HOST', 'valkey');
+        define('WP_REDIS_PORT', 6379);
+        define('WP_REDIS_PASSWORD', getenv('VALKEY_PASSWORD'));
+        define('WP_REDIS_CLIENT', 'phpredis');
+        define('VHP_VARNISH_IP', 'varnish');
+    networks:
+      - frontend
+      - backend
     depends_on:
       mariadb:
         condition: service_healthy
+      valkey:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1/wp-login.php"]
+      test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1', 9000) ? 0 : 1);"]
       interval: 15s
-      timeout: 10s
+      timeout: 5s
       retries: 5
       start_period: 30s
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - valkey-server
+      - --requirepass
+      - ${SERVICE_PASSWORD_VALKEY}
+      - --maxmemory
+      - ${VALKEY_MAXMEMORY:-256mb}
+      - --maxmemory-policy
+      - allkeys-lru
+      - --save
+      - ""
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "valkey-cli", "-a", "${SERVICE_PASSWORD_VALKEY}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   mariadb:
     image: mariadb:11.4
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
       - --max-allowed-packet=256M
+      - --innodb-buffer-pool-size=512M
+      - --innodb-log-file-size=128M
+      - --innodb-flush-log-at-trx-commit=2
+      - --tmp-table-size=64M
+      - --max-heap-table-size=64M
     volumes:
       - mariadb-data:/var/lib/mysql
     environment:
@@ -59,11 +153,38 @@ services:
       - MARIADB_USER=$SERVICE_USER_WORDPRESS
       - MARIADB_PASSWORD=$SERVICE_PASSWORD_WORDPRESS
       - MARIADB_AUTO_UPGRADE=1
+    networks:
+      - backend
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 10s
       timeout: 20s
       retries: 10
+      start_period: 30s
+
+  crowdsec:
+    image: crowdsecurity/crowdsec:latest
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - COLLECTIONS=crowdsecurity/nginx crowdsecurity/wordpress crowdsecurity/http-cve
+      - GID=1000
+    volumes:
+      - nginx-logs:/var/log/nginx:ro
+      - crowdsec-db:/var/lib/crowdsec/data
+      - crowdsec-config:/etc/crowdsec
+      - ./crowdsec/acquis.yaml:/etc/crowdsec/acquis.d/nginx.yaml:ro
+    networks:
+      - frontend
+    depends_on:
+      nginx:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "cscli", "lapi", "status"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
       start_period: 30s
 
   filebrowser:
@@ -76,6 +197,8 @@ services:
       - filebrowser-config:/config
     environment:
       - SERVICE_URL_FILEBROWSER_80
+    networks:
+      - frontend
     entrypoint: /bin/sh
     command:
       - -c
@@ -100,10 +223,15 @@ services:
   adminer:
     image: adminer:5
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     environment:
       - SERVICE_URL_ADMINER_8080
       - ADMINER_DEFAULT_SERVER=mariadb
       - ADMINER_DESIGN=pepa-linha-dark
+    networks:
+      - frontend
+      - backend
     depends_on:
       mariadb:
         condition: service_healthy
@@ -113,8 +241,16 @@ services:
       timeout: 10s
       retries: 3
 
+networks:
+  frontend:
+  backend:
+    internal: true
+
 volumes:
   wordpress-files:
   mariadb-data:
+  nginx-logs:
+  crowdsec-db:
+  crowdsec-config:
   filebrowser-config:
   filebrowser-database:

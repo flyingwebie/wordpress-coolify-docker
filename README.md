@@ -1,38 +1,102 @@
-# WordPress Stack for Coolify (Docker Compose)
+# High-Performance, Security-Hardened WordPress Stack for Coolify
 
-A complete WordPress stack for **Coolify** with MariaDB database, FileBrowser for file management, and Adminer for database administration. This stack is meant to be deployed and managed via **Coolify**—do not run `docker-compose` directly; use Coolify’s UI and workflows instead.
+A production-tuned WordPress stack for **Coolify** using **Cloudflare → Coolify Proxy → Varnish → Nginx → WordPress (PHP 8.4 FPM + phpredis + OPcache/JIT) → Valkey + MariaDB**, protected by **CrowdSec**, plus FileBrowser and Adminer for management.
 
-## 📦 What's Included
+Deploy this repository directly in **Coolify** as a Docker Compose resource (Coolify builds the custom `Dockerfile` automatically).
 
-This Coolify Docker Compose stack includes four services:
+## ⚡ Architecture & Caching Layers
 
-### 1. **WordPress** (`wordpress:latest`)
+```
+Cloudflare (Edge WAF/DDoS) → Coolify Proxy (HTTPS) → Varnish (Full-Page Cache) → Nginx (Hardened + Static + Gzip) → WordPress (PHP-FPM + OPcache/JIT + phpredis) → Valkey (Auth Object Cache) & MariaDB 11.4
+                                                                                       └─► CrowdSec (Log Analysis & Threat Intel)
+```
 
-- The main WordPress CMS application
-- Connected to MariaDB database
-- Persistent file storage via Docker volume
-- Health checks to ensure service availability
+1. **Varnish** (`varnish:7.6-alpine`) — Full-page RAM cache (`varnish/default.vcl`). Bypasses `wp-admin`, logged-in users, `wp-json`, and WooCommerce carts/checkouts; supports `PURGE`/`BAN` invalidation and 6h grace mode. Exposes `X-Cache: HIT/MISS` headers.
+2. **Nginx** (`nginx:1.27-alpine`) — Fast static asset delivery (`1y` immutable cache), Gzip compression, real-IP restoration behind Cloudflare/Coolify, and security hardening (`nginx/default.conf`).
+3. **WordPress** (custom `Dockerfile` based on `wordpress:php8.4-fpm`) — Includes:
+   - `phpredis` C extension for fastest Valkey object caching
+   - Tuned PHP OPcache + JIT (`php/opcache.ini`), PHP-FPM workers (`php/www.conf`), and PHP security (`php/security.ini`)
+   - **WP-CLI** preinstalled for users and AI agents
+   - Preinstalled public & private plugins baked into `/usr/src/wordpress/wp-content/plugins/`
+4. **Valkey** (`valkey/valkey:8-alpine`) — Password-protected in-memory object cache (`allkeys-lru`, isolated on `backend` internal network).
+5. **MariaDB** (`mariadb:11.4`) — Tuned InnoDB buffer pool, log size, and temp tables (isolated on `backend` internal network).
+6. **CrowdSec** (`crowdsecurity/crowdsec:latest`) — Monitors Nginx logs with `nginx`, `wordpress`, and `http-cve` collections to detect brute-force attacks and scanners.
+7. **FileBrowser** & **Adminer** — Management tools (stop them in production).
 
-### 2. **MariaDB** (`mariadb:11`)
+---
 
-- MySQL-compatible database server
-- Dedicated WordPress database
-- Persistent data storage
-- Automatic health monitoring
+## 🛡️ Cybersecurity Layers Included
 
-### 3. **FileBrowser** (`filebrowser/filebrowser:latest`) 🔑
+1. **Nginx & PHP Hardening**:
+   - Rate-limits `/wp-login.php` (5 req/min per real client IP)
+   - Blocks `xmlrpc.php`, sensitive dotfiles, `wp-config.php`, author enumeration (`/?author=1`), and PHP execution inside `/wp-content/uploads/`
+   - Security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`) + hidden server/PHP versions (`server_tokens off`, `expose_php = Off`)
+2. **Container & Network Isolation**:
+   - `mariadb` and `valkey` live on an `internal: true` `backend` network with zero outbound internet access
+   - Valkey requires `$SERVICE_PASSWORD_VALKEY`
+   - `no-new-privileges:true` enabled across services
+3. **CrowdSec + Cloudflare**:
+   - CrowdSec parses Nginx logs (`crowdsec/acquis.yaml`). To auto-ban detected IPs at Cloudflare's edge, you can connect a [CrowdSec Cloudflare Worker Bouncer](https://docs.crowdsec.net/u/bouncers/cloudflare-workers/) to this CrowdSec LAPI.
+4. **WordPress Security Plugins**:
+   - Preinstalls `two-factor` and `limit-login-attempts-reloaded` alongside caching plugins.
 
-- Web-based file manager for WordPress files
-- Direct access to WordPress installation files
-- Allows editing, uploading, and managing files through a web interface
-- Persistent configuration and database storage
+---
 
-### 4. **Adminer** (`adminer:latest`)
+## 🔧 Per-Client Rewrite Rules (Replacing `.htaccess` Without Separate Repos)
 
-- Lightweight database management interface
-- Dark theme enabled (pepa-linha-dark)
-- Pre-configured to connect to MariaDB
-- Alternative to phpMyAdmin
+Since Nginx does not read `.htaccess` and you can deploy this **same repository** for every client in Coolify, set per-client Nginx rules using the `NGINX_CUSTOM_RULES` environment variable in Coolify's UI (no separate repo needed).
+
+On container startup, Nginx writes `NGINX_CUSTOM_RULES` to `/etc/nginx/custom.conf` and includes it inside the `server {}` block.
+
+Because Nginx uses `;` and `{ }` as delimiters, **you can write everything on a single line** in Coolify's Environment Variables UI:
+
+- **Single 301 redirect:**
+  ```
+  location = /old-page { return 301 /new-page; }
+  ```
+- **Multiple rules on one line:**
+  ```
+  location = /old-page { return 301 /new-page; } location = /promo { return 302 /shop; } location ^~ /private-dir { deny all; }
+  ```
+- **Regex / wildcard redirect (using `$1`):**
+  ```
+  rewrite ^/blog/(.*)$ /articles/$1 permanent;
+  ```
+  > **Important in Coolify:** Whenever your rule contains `$` (like `$1`, `$uri`, or `$request_uri`), enable the **"Is Literal?"** checkbox on `NGINX_CUSTOM_RULES` in Coolify so Coolify doesn't try to expand `$1` as an environment variable.
+
+After updating `NGINX_CUSTOM_RULES` in Coolify, restart or redeploy the stack to apply the rules.
+
+---
+
+## 🔌 Preinstalling Public & Private Plugins (MetaBox AIO, EtchWP, etc.)
+
+All preinstalled plugins are extracted into `/usr/src/wordpress/wp-content/plugins/` at Docker build time so every fresh WordPress volume gets them automatically.
+
+### 1. Public WordPress.org plugins (`WP_PLUGINS`)
+Set `WP_PLUGINS` in Coolify's environment variables to a space-separated list of WordPress.org slugs:
+- Default: `redis-cache varnish-http-purge two-factor limit-login-attempts-reloaded`
+
+### 2. Private / Premium plugins — Per-Client via `WP_PLUGIN_URLS` (Recommended for 1 shared repo)
+Set `WP_PLUGIN_URLS` in Coolify's environment variables to a space-separated list of direct `.zip` download URLs (e.g., from a private Cloudflare R2 / S3 bucket or signed URL). Each client deployment can have its own list of premium plugins without committing `.zip` files to Git:
+```
+WP_PLUGIN_URLS="https://your-private-bucket.example.com/meta-box-aio.zip https://your-private-bucket.example.com/etch.zip"
+```
+
+### 3. Private / Premium plugins — Shared across all clients via `plugins/*.zip`
+If this repository is **private** and you want the same premium plugins baked into every client site automatically, drop the `.zip` files directly into the [`plugins/`](plugins/) directory (e.g., `plugins/meta-box-aio.zip`, `plugins/etch.zip`). The `Dockerfile` automatically extracts every `plugins/*.zip` during the build.
+
+### Other Build / Runtime Variables
+- `PHP_VERSION` — PHP version tag (default: `8.4`; `8.5` can also be tested once all your plugins support it)
+- `VARNISH_SIZE` — Varnish RAM allocation (default: `256M`)
+- `VALKEY_MAXMEMORY` — Valkey RAM allocation (default: `256mb`)
+
+### Activate Plugins After WordPress Install
+After completing the WordPress install, activate them in **WP Admin → Plugins** or via WP-CLI inside the `wordpress` container:
+
+```bash
+wp plugin activate redis-cache varnish-http-purge two-factor limit-login-attempts-reloaded --allow-root
+wp redis enable --allow-root
+```
 
 ---
 
@@ -40,65 +104,10 @@ This Coolify Docker Compose stack includes four services:
 
 **Once you have finished building and configuring your website, stop the FileBrowser and Adminer containers in Coolify to increase security.**
 
-- **FileBrowser** gives direct access to your WordPress files and is a high-risk target if left exposed.
-- **Adminer** gives full database access and should not remain running in production.
-
-In Coolify: open your stack → stop the **FileBrowser** and **Adminer** services. You can start them again temporarily when you need to manage files or the database, then stop them when done.
-
----
-
 ## 🔐 Getting FileBrowser Credentials
 
-**IMPORTANT**: FileBrowser creates default credentials on first startup. You **MUST** retrieve these from the **FileBrowser container logs
-in Coolify**.
-
-### How to get the credentials in Coolify
-
-1. In Coolify, open your **project** and the **WordPress stack** (Docker Compose application).
-2. Find the **FileBrowser** service/container.
-3. Open **Logs** for that container (e.g. “Container logs” or “Logs” tab).
-4. Look for lines similar to:
-
-   ```
-   Using database: /database/filebrowser.db
-   Creating new database
-   Username: admin
-   Password: PASSWORD AUTOGENERATE -> Check the Container logs
-   ```
-
-- **Username**: always `admin`.
-- **Password**: autogenerated on first startup—you **must** get it from the **FileBrowser container logs in Coolify** (project → stack → FileBrowser service → Logs). Look for the line that shows the generated password.
+Retrieve the autogenerated `admin` password from the **FileBrowser container logs in Coolify**.
 
 ## 📊 Adminer Database Access
 
-To access your WordPress database through Adminer:
-
-1. Open Adminer in your browser
-2. Use these credentials:
-   - **System**: MySQL
-   - **Server**: `mariadb`
-   - **Username**: Value from `SERVICE_USER_WORDPRESS`
-   - **Password**: Value from `SERVICE_PASSWORD_WORDPRESS`
-   - **Database**: `wordpress`
-
-## 🗂️ Docker Volumes
-
-The stack uses four persistent volumes (managed by Coolify):
-
-- `wordpress-files`: WordPress installation files (accessible via FileBrowser)
-- `mariadb-data`: Database files
-- `filebrowser-config`: FileBrowser configuration
-- `filebrowser-database`: FileBrowser user database
-
-## 📄 License
-
-This configuration is provided as-is for use with open-source software components. Each service maintains its own license:
-
-- WordPress: GPLv2 or later
-- MariaDB: GPLv2
-- FileBrowser: Apache License 2.0
-- Adminer: Apache License 2.0 or GPL 2
-
-## 🤝 Contributing
-
-Feel free to submit issues or pull requests to improve this stack configuration.
+- **System**: MySQL | **Server**: `mariadb` | **Username**: `$SERVICE_USER_WORDPRESS` | **Password**: `$SERVICE_PASSWORD_WORDPRESS` | **Database**: `wordpress`
