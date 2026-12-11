@@ -11,8 +11,8 @@ Cloudflare (Edge WAF/DDoS) → Coolify Proxy (HTTPS) → Varnish (Full-Page Cach
                                                                                        └─► CrowdSec (Log Analysis & Threat Intel)
 ```
 
-1. **Varnish** (`varnish:7.6-alpine`) — Full-page RAM cache (`varnish/default.vcl`). Bypasses `wp-admin`, logged-in users, `wp-json`, and WooCommerce carts/checkouts; supports `PURGE`/`BAN` invalidation and 6h grace mode. Exposes `X-Cache: HIT/MISS` headers.
-2. **Nginx** (`nginx:1.27-alpine`) — Fast static asset delivery (`1y` immutable cache), Gzip compression, real-IP restoration behind Cloudflare/Coolify, and security hardening (`nginx/default.conf`).
+1. **Varnish** (`varnish:alpine`) — Full-page RAM cache (`varnish/default.vcl`). Bypasses `wp-admin`, logged-in users, `wp-json`, and WooCommerce carts/checkouts; supports `PURGE`/`BAN` invalidation and 6h grace mode. Exposes `X-Cache: HIT/MISS` headers.
+2. **Nginx** (`nginx:stable-alpine`) — Fast static asset delivery (`1y` immutable cache), Gzip compression, real-IP restoration behind Cloudflare/Coolify, and security hardening (`nginx/default.conf`).
 3. **WordPress** (custom `Dockerfile` based on `wordpress:php8.4-fpm`) — Includes:
    - `phpredis` C extension for fastest Valkey object caching
    - Tuned PHP OPcache + JIT (`php/opcache.ini`), PHP-FPM workers (`php/www.conf`), and PHP security (`php/security.ini`)
