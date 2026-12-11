@@ -190,13 +190,12 @@ services:
       start_period: 30s
 
   filebrowser:
-    image: filebrowser/filebrowser:v2
+    image: gtstef/filebrowser:stable-slim
     restart: unless-stopped
     user: "0:0"
     volumes:
       - wordpress-files:/srv:rw
-      - filebrowser-database:/database
-      - filebrowser-config:/config
+      - filebrowser-database:/home/filebrowser/data
     environment:
       - SERVICE_URL_FILEBROWSER_80
     networks:
@@ -209,14 +208,14 @@ services:
         addgroup -g 33 www-data 2>/dev/null || true
         adduser -D -u 33 -G www-data www-data 2>/dev/null || true
         # Only fix filebrowser's own dirs; WP files are already owned by 33 via the wordpress image
-        chown -R 33:33 /database /config
+        chown -R 33:33 /home/filebrowser
         chown 33:33 /srv
-        exec su www-data -s /bin/sh -c "umask 0022 && filebrowser --database /database/filebrowser.db --address 0.0.0.0 --port 80 --root /srv"
+        exec su www-data -s /bin/sh -c "umask 0022 && cd /home/filebrowser && ./filebrowser"
     depends_on:
       wordpress:
         condition: service_started
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost/health"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1/health"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -254,5 +253,4 @@ volumes:
   nginx-logs:
   crowdsec-db:
   crowdsec-config:
-  filebrowser-config:
   filebrowser-database:
