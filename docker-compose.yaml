@@ -17,6 +17,8 @@ services:
       - SERVICE_URL_VARNISH_80
       - VARNISH_SIZE=${VARNISH_SIZE:-256M}
       - VARNISH_HTTP_PORT=80
+      - VARNISH_BYPASS_URLS=${VARNISH_BYPASS_URLS:-}
+      - VARNISH_BYPASS_COOKIES=${VARNISH_BYPASS_COOKIES:-}
     networks:
       - frontend
     depends_on:
