@@ -65,13 +65,27 @@ sub vcl_recv {
         req.url ~ "^/wp-json/" ||
         req.url ~ "preview=true" ||
         req.url ~ "^/(cart|checkout|my-account|wc-api|addons)" ||
-        req.url ~ "add-to-cart="
+        req.url ~ "add-to-cart=" ||
+        # Nextend Social Login: the OAuth callback must reach WordPress with its session cookie
+        req.url ~ "[?&]loginSocial="
     ) {
         return (pass);
     }
 
+    # Per-site URL bypass rules from the VARNISH_BYPASS_URLS environment variable.
+    # Filled in by render-vcl.sh when the container starts; never matches when unset.
+    if (req.url ~ "__VARNISH_BYPASS_URLS__") {
+        return (pass);
+    }
+
     # Bypass cache if user is logged in or has an active cart/comment session
-    if (req.http.Cookie ~ "wordpress_logged_in_|comment_author_|wp-postpass_|woocommerce_items_in_cart|wp_woocommerce_session_|wordpress_no_cache") {
+    if (req.http.Cookie ~ "wordpress_logged_in_|comment_author_|wp-postpass_|woocommerce_items_in_cart|wp_woocommerce_session_|wordpress_no_cache|SESSnsl|wordpress_nsl") {
+        return (pass);
+    }
+
+    # Per-site cookie bypass rules from the VARNISH_BYPASS_COOKIES environment variable.
+    # A visitor carrying one of these cookies skips the cache and keeps all their cookies.
+    if (req.http.Cookie ~ "__VARNISH_BYPASS_COOKIES__") {
         return (pass);
     }
 
@@ -108,8 +122,9 @@ sub vcl_backend_response {
         return (deliver);
     }
 
-    # Drop Set-Cookie on cacheable GET/HEAD responses
-    if (bereq.method == "GET" || bereq.method == "HEAD") {
+    # Drop Set-Cookie on cacheable GET/HEAD responses. A request that was passed
+    # (bereq.uncacheable) is never stored, so its cookies are handed to the visitor.
+    if (!bereq.uncacheable && (bereq.method == "GET" || bereq.method == "HEAD")) {
         if (!(bereq.url ~ "^/wp-(login|admin)" || bereq.url ~ "^/(cart|checkout|my-account)")) {
             unset beresp.http.Set-Cookie;
         }

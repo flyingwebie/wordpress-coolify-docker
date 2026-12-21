@@ -68,6 +68,31 @@ After updating `NGINX_CUSTOM_RULES` in Coolify, restart or redeploy the stack to
 
 ---
 
+## 🚦 Per-Client Varnish Cache Bypass (`VARNISH_BYPASS_URLS` / `VARNISH_BYPASS_COOKIES`)
+
+For anonymous visitors Varnish caches every GET request and **removes all cookies** before the request reaches WordPress, except a known list (`wordpress_logged_in_`, WooCommerce session cookies, `wordpress_no_cache`, ...). A plugin that keeps its own cookie for a visitor who is not logged in (a login flow, a custom checkout, a language choice) therefore never sees that cookie.
+
+Two environment variables add per-client rules without editing the VCL:
+
+- `VARNISH_BYPASS_URLS`: a regex matched against the request URL (path and query string).
+- `VARNISH_BYPASS_COOKIES`: a regex matched against the `Cookie` header.
+
+A request that matches either one skips the cache, reaches WordPress with all its cookies, and gets its `Set-Cookie` headers back. On startup `varnish/render-vcl.sh` writes both values into the VCL and compiles it: a regex that does not compile, or a value containing `"` or a line break, stops the container with the reason in its log, so check the Varnish logs after a change.
+
+Example (multilingual site with its own login, portal and checkout pages):
+```
+VARNISH_BYPASS_URLS=^(/[a-z]{2})?/(access|login|customer-portal|checkout|cart|my-account)(/|\?|$)|[?&](order-pay|key)=
+VARNISH_BYPASS_COOKIES=my_checkout_cookie|my_lang_cookie
+```
+
+> **Important in Coolify:** a regex with `$` needs the **"Is Literal?"** checkbox, as for `NGINX_CUSTOM_RULES`.
+
+Built in, with no variable needed: Nextend Social Login callbacks (`?loginSocial=`) and its session cookie (`SESSnsl`, `wordpress_nsl`) always bypass the cache. Without that, Google and Facebook login fail with "Unable to validate CSRF state".
+
+Redeploy the stack after changing either variable.
+
+---
+
 ## 🔌 Preinstalling Public & Private Plugins (MetaBox AIO, EtchWP, etc.)
 
 All preinstalled plugins are extracted into `/usr/src/wordpress/wp-content/plugins/` at Docker build time so every fresh WordPress volume gets them automatically.
@@ -88,6 +113,7 @@ If this repository is **private** and you want the same premium plugins baked in
 ### Other Build / Runtime Variables
 - `PHP_VERSION` — PHP version tag (default: `8.4`; `8.5` can also be tested once all your plugins support it)
 - `VARNISH_SIZE` — Varnish RAM allocation (default: `256M`)
+- `VARNISH_BYPASS_URLS` / `VARNISH_BYPASS_COOKIES` — extra Varnish cache bypass rules (default: none, see above)
 - `VALKEY_MAXMEMORY` — Valkey RAM allocation (default: `256mb`)
 
 ### Activate Plugins After WordPress Install
